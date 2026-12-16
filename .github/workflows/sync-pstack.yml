@@ -1,0 +1,54 @@
+name: Sync pstack from Cursor
+
+on:
+  schedule:
+    - cron: '37 3,9,15,21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-pstack-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'troia-51/plugins' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync main and verify the fork
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          workflow=".github/workflows/sync-pstack.yml"
+
+          # Only the scheduler should differ from the last shared upstream tree.
+          check_fork() {
+            jq -e --arg path "$workflow" '
+              (.files | length) == 1 and
+              .files[0].filename == $path and .files[0].status == "added"
+            ' >/dev/null || {
+              echo "::error::Unexpected fork changes. Inspect main before syncing."
+              exit 1
+            }
+          }
+
+          before=$(gh api "$api/compare/cursor:main...troia-51:main")
+          check_fork <<< "$before"
+          upstream=$(jq -er '.base_commit.sha' <<< "$before")
+          [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
+
+          # GitHub returns 204 without creating a commit if main is already current.
+          gh api --method POST "$api/merges" -f base=main -f head="$upstream" \
+            -f commit_message="Sync cursor/plugins at $upstream" >/dev/null
+
+          fork=$(gh api "$api/git/ref/heads/main" --jq '.object.sha')
+          after=$(gh api "$api/compare/$upstream...$fork")
+          check_fork <<< "$after"
+          jq -e '.behind_by == 0' <<< "$after" >/dev/null
+          echo "Verified main at $fork against cursor/plugins at $upstream." | tee -a "$GITHUB_STEP_SUMMARY"
