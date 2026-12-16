@@ -3,10 +3,10 @@ name: Sync pstack from Cursor
 on:
   schedule:
     - cron: '37 3,9,15,21 * * *'
+    - cron: '19 2 1,15 * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: sync-pstack-main
@@ -14,7 +14,11 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'troia-51/plugins' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'troia-51/plugins' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.schedule == '37 3,9,15,21 * * *')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -52,3 +56,32 @@ jobs:
           check_fork <<< "$after"
           jq -e '.behind_by == 0' <<< "$after" >/dev/null
           echo "Verified main at $fork against cursor/plugins at $upstream." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  keepalive:
+    if: >-
+      github.repository == 'troia-51/plugins' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.schedule == '19 2 1,15 * *')
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Refresh the pstack schedule and verify its state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/sync-pstack.yml"
+          before=$(gh api "$workflow")
+          if [[ "$(jq -er '.state' <<< "$before")" != active ]]; then
+            echo "Workflow is not active. Leaving its state unchanged." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gh api --method PUT "$workflow/enable" --silent
+          after=$(gh api "$workflow")
+          jq -e '.state == "active"' <<< "$after" >/dev/null
+          echo "Verified sync-pstack.yml is active after the enable request." | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '"Before: " + .updated_at' <<< "$before"
+          jq -r '"After: " + .updated_at' <<< "$after"
